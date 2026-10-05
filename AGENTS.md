@@ -2,13 +2,14 @@
 
 ## Vision
 
-To build the IDE of the future.
+Pimote is a PWA and Node.js server for remote pi coding-agent sessions, complemented by a native Android voice-first client. This repository develops the shared protocol, server, web client, SDK, mobile app, and deployment tooling as one product.
 
 ## Project References
 
 - **Codemap**: [codemap.md](codemap.md) — module map, responsibilities, dependencies, file ownership
 - **Glossary**: [glossary.md](glossary.md) — the project's domain language — use its terms in code, docs, and conversation
-- **Deployment**: [Deployment.md](Deployment.md) — local hosting setup, systemd service, make targets (gitignored)
+- **Fork maintenance**: [docs/fork-maintenance.md](docs/fork-maintenance.md) — remotes, release-based resynchronization, recovered changes, and deployment
+- **Local deployment overrides**: [Makefile.local.example](Makefile.local.example) — machine-local settings and deployment targets
 
 ## Maintenance Instructions
 
