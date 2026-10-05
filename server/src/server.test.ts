@@ -41,7 +41,7 @@ function makeDownloads(): DownloadManager {
 }
 
 describe('createServer — listener', () => {
-  it('binds only IPv4 loopback when requested and reports the assigned port', async () => {
+  it('binds only IPv4 loopback by default and reports the assigned port', async () => {
     const server = await createServer(
       { roots: [], managerRoot: '/tmp/manager-root', idleTimeout: 60_000, bufferSize: 10, port: 0 },
       {} as any,
@@ -53,7 +53,7 @@ describe('createServer — listener', () => {
       makeDownloads(),
     );
     try {
-      const port = await server.start(0, '127.0.0.1');
+      const port = await server.start(0);
       expect(port).toBeGreaterThan(0);
       expect(server.httpServer.address()).toMatchObject({ address: '127.0.0.1', port });
     } finally {
