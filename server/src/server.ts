@@ -513,7 +513,7 @@ export async function createServer(
     httpServer,
     wss,
     clientRegistry,
-    start(port: number, host?: '127.0.0.1'): Promise<number> {
+    start(port: number, host: '127.0.0.1' = '127.0.0.1'): Promise<number> {
       return new Promise((resolve, reject) => {
         httpServer.once('error', reject);
         httpServer.listen({ port, host }, () => {
