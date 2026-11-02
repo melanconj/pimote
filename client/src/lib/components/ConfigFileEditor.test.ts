@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, tick, unmount } from 'svelte';
 import { drainBodyScrollLockCleanup } from '../../test/bits-ui-cleanup.js';
 import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
 import type { PimoteCommand, PimoteResponse } from '@pimote/shared';
 
 // bits-ui popper layers expect browser APIs jsdom doesn't ship.
@@ -45,7 +46,7 @@ function respond(impl: (command: PimoteCommand) => PimoteResponse | Promise<Pimo
 }
 
 /** Renders the dialog, opens it on an AGENTS.md with `content`, and returns the live editor view. */
-async function openEditor(content: string, opts: { exists?: boolean } = {}): Promise<EditorView> {
+async function openEditor(content: string, opts: { exists?: boolean; folder?: boolean; overrideContent?: string; localContent?: string } = {}): Promise<EditorView> {
   const target = document.createElement('div');
   document.body.append(target);
   component = mount(ConfigFileEditor, { target });
@@ -53,11 +54,19 @@ async function openEditor(content: string, opts: { exists?: boolean } = {}): Pro
   await tick();
   respond((command) => {
     if (command.type === 'file_get') {
+      const instructionContent = command.path.endsWith('/AGENTS.override.md') ? opts.overrideContent : opts.localContent;
+      if (command.path.endsWith('/AGENTS.override.md') || command.path.endsWith('/AGENTS.local.md')) {
+        return { id: '1', success: true, data: { path: command.path, exists: instructionContent !== undefined, content: instructionContent ?? '' } };
+      }
       return { id: '1', success: true, data: { path: '/p/AGENTS.md', exists: opts.exists ?? true, content } };
     }
     return { id: '1', success: true, data: { path: '/p/AGENTS.md' } };
   });
-  void fileEditorStore.openFile('~/.pi/agent/AGENTS.md', 'Agent instructions');
+  if (opts.folder) {
+    void fileEditorStore.openFolderInstructions('/workspace/project');
+  } else {
+    void fileEditorStore.openFile('~/.pi/agent/AGENTS.md', 'Agent instructions');
+  }
   return editor();
 }
 
@@ -81,6 +90,21 @@ function button(name: string): HTMLButtonElement {
     throw new Error(`button not found: ${name}`);
   }
   return match;
+}
+
+function fileSelect(): HTMLSelectElement {
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Instruction file"]');
+  if (!select) {
+    throw new Error('instruction file selector not found');
+  }
+  return select;
+}
+
+async function selectFile(file: string): Promise<void> {
+  const select = fileSelect();
+  select.value = file;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  await tick();
 }
 
 function tagInput(): HTMLInputElement | null {
@@ -145,6 +169,126 @@ describe('ConfigFileEditor', () => {
     view.dispatch({ changes: { from: 3, insert: '\nnew' } });
     await tick();
     expect(fileEditorStore.content).toBe('one\r\nnew\r\ntwo\r\n');
+  });
+
+  it('shows the file selector only for folder instructions', async () => {
+    await openEditor('global');
+    expect(document.querySelector('select[aria-label="Instruction file"]')).toBeNull();
+  });
+
+  it('switches between existing folder instructions', async () => {
+    await openEditor('shared', { folder: true, overrideContent: 'personal' });
+    expect(fileSelect().value).toBe('AGENTS.md');
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(fileEditorStore.content).toBe('personal'));
+    expect(fileSelect().value).toBe('AGENTS.override.md');
+    expect(document.body.textContent).toContain('Replaces AGENTS.md in this folder for Pi.');
+    expect(fileEditorStore.path).toBe('/workspace/project/AGENTS.override.md');
+    expect((await editor()).state.doc.toString()).toBe('personal');
+
+    await selectFile('AGENTS.md');
+    await vi.waitFor(() => expect(fileEditorStore.content).toBe('shared'));
+    expect((await editor()).state.doc.toString()).toBe('shared');
+  });
+
+  it('starts a separate undo history when switching instruction files', async () => {
+    const original = await openEditor('shared', { folder: true, overrideContent: 'personal' });
+    original.dispatch({ changes: { from: 0, to: original.state.doc.length, insert: 'unsaved' } });
+    await tick();
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(confirmDialog()).not.toBeNull());
+    button('Discard').click();
+    await vi.waitFor(() => expect(fileEditorStore.content).toBe('personal'));
+
+    const override = await editor();
+    expect(override).not.toBe(original);
+    expect(undo(override)).toBe(false);
+    expect(override.state.doc.toString()).toBe('personal');
+  });
+
+  it('creates a missing override on save', async () => {
+    await openEditor('shared', { folder: true });
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(fileEditorStore.loaded).toBe(true));
+    expect(document.body.textContent).toContain('New file — it will be created on save.');
+    const view = await editor();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'personal' } });
+    await tick();
+    button('Save').click();
+    await vi.waitFor(() => expect(fileEditorStore.open).toBe(false));
+    expect(vi.mocked(connection.send)).toHaveBeenCalledWith({ type: 'file_put', path: '/workspace/project/AGENTS.override.md', content: 'personal' });
+  });
+
+  it('prefills a missing local instructions file and creates it only on save', async () => {
+    const template = '---\nmodels: "*"\n---\n\n';
+    await openEditor('shared', { folder: true });
+    await selectFile('AGENTS.local.md');
+    await vi.waitFor(() => expect(fileEditorStore.loaded).toBe(true));
+    expect((await editor()).state.doc.toString()).toBe(template);
+    expect(fileEditorStore.dirty).toBe(false);
+    expect(vi.mocked(connection.send)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'file_put' }));
+
+    button('Save').click();
+    await vi.waitFor(() => expect(fileEditorStore.open).toBe(false));
+    expect(vi.mocked(connection.send)).toHaveBeenCalledWith({
+      type: 'file_put',
+      path: '/workspace/project/AGENTS.local.md',
+      content: template,
+    });
+  });
+
+  it('does not seed an existing empty local instructions file', async () => {
+    await openEditor('shared', { folder: true, localContent: '' });
+    await selectFile('AGENTS.local.md');
+    await vi.waitFor(() => expect(fileEditorStore.loaded).toBe(true));
+    expect(fileEditorStore.exists).toBe(true);
+    expect((await editor()).state.doc.toString()).toBe('');
+  });
+
+  it('cannot save an override after its load fails', async () => {
+    await openEditor('shared', { folder: true });
+    respond((command) => {
+      if (command.type === 'file_get' && command.path.endsWith('/AGENTS.override.md')) {
+        return { id: '1', success: false, error: 'EACCES' };
+      }
+      return { id: '1', success: true, data: { path: '/c', exists: false, content: '' } };
+    });
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(fileEditorStore.error).toBe('EACCES'));
+    expect(button('Save').disabled).toBe(true);
+    expect(document.body.textContent).not.toContain('New file — it will be created on save.');
+    expect(vi.mocked(connection.send)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'file_put' }));
+  });
+
+  it('disables the selector while saving', async () => {
+    await openEditor('shared', { folder: true });
+    const pending = Promise.withResolvers<PimoteResponse>();
+    respond(() => pending.promise);
+    button('Save').click();
+    await vi.waitFor(() => expect(fileSelect().disabled).toBe(true));
+    pending.resolve({ id: '1', success: true, data: {} });
+    await vi.waitFor(() => expect(fileEditorStore.open).toBe(false));
+  });
+
+  it('confirms before discarding edits when switching files', async () => {
+    const view = await openEditor('shared', { folder: true, overrideContent: 'personal' });
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'unsaved' } });
+    await tick();
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(confirmDialog()).not.toBeNull());
+    expect(fileSelect().value).toBe('AGENTS.md');
+    expect(fileEditorStore.content).toBe('unsaved');
+    expect(vi.mocked(connection.send)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'file_get', path: '/workspace/project/AGENTS.override.md' }));
+
+    button('Keep editing').click();
+    await vi.waitFor(() => expect(confirmDialog()).toBeNull());
+    expect(fileEditorStore.content).toBe('unsaved');
+    await selectFile('AGENTS.override.md');
+    await vi.waitFor(() => expect(confirmDialog()).not.toBeNull());
+    button('Discard').click();
+    await vi.waitFor(() => expect(fileEditorStore.content).toBe('personal'));
+    expect(fileSelect().value).toBe('AGENTS.override.md');
+    expect(fileEditorStore.open).toBe(true);
   });
 
   it('tag button toggles the one-line input', async () => {
@@ -379,9 +523,6 @@ describe('ConfigFileEditor', () => {
     component = mount(ConfigFileEditor, { target });
     await tick();
     respond((command) => {
-      if (command.type === 'file_get' && command.path === '~/.config/pimote/config.json') {
-        return { id: '1', success: true, data: { path: '/c', exists: false, content: '' } };
-      }
       if (command.type === 'file_get') {
         return pendingGet;
       }
@@ -405,12 +546,7 @@ describe('ConfigFileEditor', () => {
     document.body.append(target);
     component = mount(ConfigFileEditor, { target });
     await tick();
-    respond((command) => {
-      if (command.type === 'file_get' && command.path === '~/.config/pimote/config.json') {
-        return { id: '1', success: true, data: { path: '/c', exists: false, content: '' } };
-      }
-      return { id: '1', success: false, error: 'EACCES' };
-    });
+    respond(() => ({ id: '1', success: false, error: 'EACCES' }));
     void fileEditorStore.openFile('~/.pi/agent/AGENTS.md', 'Agent instructions');
     await vi.waitFor(() => expect(fileEditorStore.error).toBe('EACCES'));
     await tick();

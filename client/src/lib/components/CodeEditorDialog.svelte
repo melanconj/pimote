@@ -31,6 +31,7 @@
     sessionSurface = false,
     value = $bindable(''),
     editorView = $bindable(null),
+    headerActions = null,
     toolbar = null,
     toolbarVisible = true,
     tabs = null,
@@ -73,6 +74,8 @@
     value?: string;
     /** Live CodeMirror view, for toolbars that act on the selection. */
     editorView?: EditorView | null;
+    /** Controls at the right of the title row. */
+    headerActions?: Snippet | null;
     /** Row between header and body, e.g. the tag-wrap toolbar. */
     toolbar?: Snippet | null;
     toolbarVisible?: boolean;
@@ -241,6 +244,9 @@
               <div class="text-muted-foreground text-xs">{hint}</div>
             {/if}
           </div>
+          {#if headerActions}
+            {@render headerActions()}
+          {/if}
           {#if badge}
             <Badge variant="outline" class="hidden shrink-0 whitespace-nowrap sm:inline-flex">{badge}</Badge>
           {/if}
